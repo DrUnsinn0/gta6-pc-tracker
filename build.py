@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data" / "tracker.json"
 OUT = ROOT / "docs"
+CHECKER = ROOT / "checker.js"
 
 TITLE = "GTA 6 PC Crack Tracker: PC-Version, DRM und Crack-Status"
 DESC = ("Gibt es GTA 6 für PC, ist es gecrackt, und wie weit sind inoffizielle Ports wie Mandy und Leonida? "
@@ -30,7 +31,9 @@ PORT_STATES = {"aktiv": "Aktiv", "gesperrt": "Gesperrt", "offline": "Offline"}
 # Links dürfen nie direkt auf Dateien zeigen (geprüft wird nur der Pfad, nicht die Domain)
 DOWNLOAD_RE = re.compile(r"/(?:releases|archive|downloads?|zipball|tarball|raw)(?:/|$)|\.(?:torrent|zip|7z|rar|exe|msi|iso|apk|tar|gz)$", re.I)
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
-RESERVED_IDS = {"ports", "quellen", "wait", "feed", "fragen"}
+LINK_KINDS = ("original", "projekt", "tracker", "bericht")
+REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+RESERVED_IDS = {"ports", "quellen", "wait", "feed", "fragen", "pruefen"}
 
 # Zeitleiste: Abstand Konsole bis PC in Tagen bei früheren Rockstar-Spielen
 # RDR2: 26.10.2018 Konsole, 05.11.2019 PC. GTA V: 17.09.2013 Konsole, 14.04.2015 PC.
@@ -119,6 +122,7 @@ def validate_ports(ports):
         need(d, where, "target", "repos")
         check_date(d.get("date"), where)
         check_link(d, where)
+        assert REPO_RE.fullmatch(d.get("repo", "")), f"{where}: repo muss konto/projekt sein"
 
 
 def validate(t):
@@ -141,13 +145,18 @@ def validate(t):
             assert tag in TAGS[1:], f"unbekannter Tag {tag} in {p['id']}"
         for s in p.get("sources", []):
             check_link(s, f"Post {p['id']}")
-    assert "ports" in t and "press" in t, "Abschnitt ports oder press fehlt"
+    assert "ports" in t and "press" in t and "tips" in t, "Abschnitt ports, press oder tips fehlt"
     validate_ports(t["ports"])
     for group in t["press"]:
         need(group, "press", "title")
         for s in group["links"]:
             check_link(s, f"press {group['title']}")
             need(s, f"press {group['title']}", "note")
+            assert s.get("kind", "original") in LINK_KINDS, f"press {group['title']}: kind muss {', '.join(LINK_KINDS)} sein"
+    for tip in t["tips"]:
+        need(tip, "tips", "title", "text")
+        for s in tip["links"]:
+            check_link(s, f"tips {tip['title']}")
 
 
 def pct(days):
@@ -247,6 +256,54 @@ def ports_section(ports):
             f'<th scope="col">Original</th></tr></thead><tbody>{rows}</tbody></table></div></section>')
 
 
+def checker_data(t):
+    """Alle verlinkten Quellen für den Prüfer. Leak- und Download-Seiten kommen hier nie hinein."""
+    out = []
+
+    def add(s, kind, context=""):
+        out.append({"url": s["url"], "label": s["label"], "kind": kind, "context": context})
+
+    trackers = {s["url"].rstrip("/") for g in t["press"] for s in g["links"] if s.get("kind") == "tracker"}
+    for g in t["press"]:
+        for s in g["links"]:
+            if s.get("kind") != "projekt":
+                add(s, s.get("kind", "original"))
+    for p in t["ports"]["projects"]:
+        for s in p["sources"]:
+            if not s.get("primary"):
+                add(s, "tracker" if s["url"].rstrip("/") in trackers else "bericht")
+            elif "/github/dmca/" in s["url"]:
+                add(s, "original")
+            else:
+                add(s, "projekt", p["name"])
+    for d in t["ports"]["takedowns"]:
+        add({"url": d["url"], "label": f"Meldung von Take-Two zu {d['target']}"}, "original")
+    for p in t["posts"]:
+        for s in p.get("sources", []):
+            add(s, "original" if s.get("primary") else "bericht")
+    for g in t["press"]:
+        for s in g["links"]:
+            if s.get("kind") == "projekt":
+                add(s, "projekt", s["label"].removesuffix(" auf GitHub"))
+    blocked = [{"repo": d["repo"], "target": d["target"], "date": fmt(d["date"])[0], "url": d["url"]} for d in t["ports"]["takedowns"]]
+    data = {"checked": fmt(t["ports"]["asOf"])[0], "sources": out, "blocked": blocked}
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\u003c")
+
+
+def checker_section(t):
+    tips = "".join(f'<div><h3>{e(x["title"])}</h3><p>{e(x["text"])}</p><div class="src">{links_html(x["links"])}</div></div>' for x in t["tips"])
+    return (f'<section class="section" id="pruefen" aria-labelledby="check-title"><h2 id="check-title">Ist diese Quelle echt?</h2>'
+            f'<p class="intro">Füge eine Adresse ein, und der Prüfer sagt dir, ob sie hier als Originalquelle, als Bericht oder als gesperrtes '
+            f'Projekt bekannt ist. Er ruft die Adresse nicht auf und sendet deine Eingabe nirgendwohin.</p>'
+            f'<form class="check" id="checkForm" novalidate hidden><label for="checkUrl">Adresse der Seite</label>'
+            f'<div class="check-row"><input id="checkUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" '
+            f'placeholder="github.com/ProjectLeonida/mandy" aria-describedby="checkOut"><button type="submit">Quelle prüfen</button></div></form>'
+            f'<noscript><p class="intro">Der Prüfer braucht JavaScript. Alle geprüften Quellen stehen auch weiter unten als Liste.</p></noscript>'
+            f'<div class="check-out" id="checkOut" role="status" aria-live="polite"></div>'
+            f'<div class="tips">{tips}</div>'
+            f'<script type="application/json" id="checkData">{checker_data(t)}</script></section>')
+
+
 def press_section(groups):
     cols = "".join(f'<div><h3>{e(g["title"])}</h3><ul>' + "".join(
         f'<li>{links_html([s])}<span>{e(s["note"])}</span></li>' for s in g["links"]) + "</ul></div>" for g in groups)
@@ -307,7 +364,7 @@ h1 span{display:block}
 @media (max-width:480px){.cell{padding:20px 16px}.board .cell-port{padding:24px 20px}.cell-port .state{font-size:34px;line-height:34px}.ladder span{font-size:12px;line-height:16px}.ladder{gap:6px}}
 @media (max-width:360px){.board{grid-template-columns:1fr}.cell{border-left:0}}
 .section{display:flex;flex-direction:column;gap:20px}
-#ports,#quellen,#feed,#fragen,.port,.post{scroll-margin-top:24px}
+#ports,#pruefen,#quellen,#feed,#fragen,.port,.post{scroll-margin-top:24px}
 .section>h2,.feed-head h2,.wait h2{font-size:clamp(42px,6vw,68px);line-height:.92}
 .intro{margin:0;max-width:66ch;color:var(--fg2)}
 .sub{margin:32px 0 0;font-weight:700;font-size:19px;line-height:28px}
@@ -382,6 +439,23 @@ th{border-top:0;font-weight:500;color:var(--muted);vertical-align:bottom}
 .post p{margin:0 0 12px;max-width:66ch;color:var(--fg2)}
 @media (max-width:760px){.post{grid-template-columns:1fr}.when strong{display:inline;margin-right:8px}}
 .empty{padding:24px 0;border-top:1px solid var(--line);color:var(--muted)}
+.check label{display:block;margin-bottom:8px;font-weight:600}
+.check-row{display:flex;gap:12px}
+.check input{flex:1;min-width:0;height:56px;padding:0 20px;border:1px solid var(--idle);border-radius:8px;background:var(--surface);color:var(--fg);font:500 18px/24px var(--f-body)}
+.check input::placeholder{color:var(--muted);opacity:1}
+.check input[aria-invalid=true]{border-color:var(--bad)}
+.check button{flex:none;height:56px;padding:0 28px;border:0;border-radius:8px;background:var(--star);color:#2a1638;font:700 18px/24px var(--f-body);cursor:pointer;transition:background-color .15s var(--ease)}
+.check button:hover{background:#ffd081}
+.check-out:empty{display:none}
+.check-out{--tone:var(--idle);display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:24px 28px;border-radius:16px;background:var(--surface);border:2px solid var(--tone);overflow-wrap:anywhere}
+.check-out[data-level=ok]{--tone:var(--ok)}.check-out[data-level=known]{--tone:var(--fg2)}.check-out[data-level=warn]{--tone:var(--warn)}.check-out[data-level=bad],.check-out[data-level=error]{--tone:var(--bad)}
+.check-out strong{font-family:var(--f-poster);font-weight:800;font-size:32px;line-height:34px;color:var(--tone)}
+.check-out p{margin:0;max-width:66ch}
+.tips{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 40px;margin-top:20px}
+.tips h3{margin:0 0 4px;font-weight:700;font-size:19px;line-height:28px}
+.tips p{margin:0 0 12px;max-width:60ch;color:var(--fg2)}
+@media (max-width:760px){.tips{grid-template-columns:1fr}}
+@media (max-width:560px){.check-row{flex-direction:column}.check input{flex:none;width:100%}.check-out{padding:20px}}
 .press{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px 40px;margin-top:12px}
 .press h3{margin:0 0 12px;font-weight:700;font-size:19px;line-height:28px}
 .press ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:16px;font-size:16px;line-height:24px}
@@ -525,7 +599,7 @@ def build():
 <div class="scene" aria-hidden="true"><img src="hero.webp" width="2400" height="1350" alt="" fetchpriority="high"></div>
 <main class="wrap">
 <header class="top">
-<nav class="nav" aria-label="Abschnitte"><a href="#ports">Ports</a><a href="#feed">Live-Feed</a><a href="#quellen">Quellen</a><a href="#fragen">Fragen</a></nav>
+<nav class="nav" aria-label="Abschnitte"><a href="#ports">Ports</a><a href="#feed">Live-Feed</a><a href="#pruefen">Prüfer</a><a href="#quellen">Quellen</a><a href="#fragen">Fragen</a></nav>
 <div class="title">
 <h1><span>GTA 6 PC</span> <span>Crack-Tracker</span></h1>
 <p class="lede">Gibt es GTA 6 für PC, ist es schon geknackt, und wie weit sind die inoffiziellen Ports? Der aktuelle Stand mit <a href="#quellen">Originalquellen</a>. Download-Links gibt es hier keine.</p>
@@ -539,6 +613,7 @@ def build():
 <div class="feed-head"><h2 id="feed-title">Live-Feed zu Port, Kopierschutz und Crack</h2><div class="feed-tools"><div class="chips" role="group" aria-label="Nach Thema filtern">{chips}</div><p class="conf-key" aria-label="Einstufung der Meldungen">{conf_key}</p></div></div>
 <ol class="feed">{feed}</ol>
 </section>
+{checker_section(t)}
 {press_section(t["press"])}
 <section class="section" id="fragen" aria-labelledby="faq-title">
 <h2 id="faq-title">Häufige Fragen zu GTA 6 auf PC</h2>
@@ -548,6 +623,7 @@ def build():
 <footer class="foot"><p>Inoffizieller Fan-Tracker ohne Verbindung zu Rockstar Games oder Take-Two Interactive. Grand Theft Auto ist eine Marke von Take-Two Interactive. Hier stehen nur Nachrichten und Status, keine Downloads und keine Anleitungen. Die verlinkten Port-Projekte dienen als Quellennachweis. Sie gehören nicht zu diesem Tracker, sind nicht von Rockstar genehmigt und wurden hier nicht getestet.</p></footer>
 </main>
 <script>{JS}</script>
+<script>{CHECKER.read_text(encoding="utf-8")}</script>
 </body>
 </html>
 """

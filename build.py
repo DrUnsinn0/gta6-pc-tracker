@@ -8,20 +8,29 @@ import json
 import re
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data" / "tracker.json"
 OUT = ROOT / "docs"
 
 TITLE = "GTA 6 PC Crack Tracker: PC-Version, DRM und Crack-Status"
-DESC = ("Gibt es GTA 6 für PC, hat es Denuvo, ist es gecrackt? Der Live-Tracker sammelt den "
-        "aktuellen Stand zu PC-Version, Kopierschutz und Crack-Status mit Quellen.")
+DESC = ("Gibt es GTA 6 für PC, ist es gecrackt, und wie weit sind inoffizielle Ports wie Mandy und Leonida? "
+        "Der aktuelle Stand mit Originalquellen.")
 TAGS = ["Alle", "PC-Version", "DRM", "Szene", "Rockstar", "Gerücht"]
 STATES = {"ok", "warn", "bad", "idle"}
 ID_RE = re.compile(r"^[a-z0-9-]{1,80}$")
 
 # Einstufung einer Meldung: Stufe 1 bis 3 der Punktskala
 CONF_LEVELS = [("Gerücht", 1), ("Bericht", 2), ("Bestätigt", 3)]
+
+# Inoffizielle Ports: Stufen von "Programm startet" bis "komplett durchspielbar", 0 = nicht belegt
+STAGES = ["Startet", "Menü", "Spielwelt", "Stabile 30 fps", "Durch\u00adspielbar"]
+PORT_STATES = {"aktiv": "Aktiv", "gesperrt": "Gesperrt", "offline": "Offline"}
+# Links dürfen nie direkt auf Dateien zeigen (geprüft wird nur der Pfad, nicht die Domain)
+DOWNLOAD_RE = re.compile(r"/(?:releases|archive|downloads?|zipball|tarball|raw)(?:/|$)|\.(?:torrent|zip|7z|rar|exe|msi|iso|apk|tar|gz)$", re.I)
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+RESERVED_IDS = {"ports", "quellen", "wait"}
 
 # Zeitleiste: Abstand Konsole bis PC in Tagen bei früheren Rockstar-Spielen
 # RDR2: 26.10.2018 Konsole, 05.11.2019 PC. GTA V: 17.09.2013 Konsole, 14.04.2015 PC.
@@ -57,6 +66,61 @@ def safe_url(u):
     return u if re.match(r"^https?://", u or "", re.I) else None
 
 
+def links_html(items):
+    return "".join(f'<a href="{e(s["url"])}" target="_blank" rel="noopener noreferrer nofollow">{e(s["label"])}</a>'
+                   for s in items if safe_url(s["url"]))
+
+
+def sources_html(sources):
+    """Originalquellen (primary) und Berichte getrennt ausgeben."""
+    rows = [("Original", [s for s in sources if s.get("primary")]),
+            ("Berichte", [s for s in sources if not s.get("primary")])]
+    return "".join(f'<div class="src"><span>{label}:</span>{links_html(items)}</div>' for label, items in rows if items)
+
+
+def need(obj, where, *keys):
+    for k in keys:
+        assert isinstance(obj.get(k), str) and obj[k].strip(), f"{where}: Feld {k} fehlt oder ist leer"
+
+
+def check_date(value, where):
+    try:
+        assert DATE_RE.fullmatch(value)
+        date.fromisoformat(value)
+    except (AssertionError, ValueError, TypeError):
+        raise AssertionError(f"{where}: Datum muss JJJJ-MM-TT sein") from None
+
+
+def check_link(s, where):
+    need(s, where, "label", "url")
+    assert safe_url(s["url"]), f"{where}: ungültige URL {s['url']}"
+    assert not DOWNLOAD_RE.search(urlsplit(s["url"]).path), f"{where}: Link zeigt auf einen Download, nicht erlaubt: {s['url']}"
+
+
+def validate_ports(ports):
+    need(ports, "ports", "label", "note", "intro")
+    check_date(ports.get("asOf"), "ports.asOf")
+    assert ports.get("projects"), "ports.projects darf nicht leer sein"
+    ids = set()
+    for p in ports["projects"]:
+        where = f"Port {p.get('id')}"
+        need(p, where, "id", "name", "fps", "evidence", "body")
+        assert ID_RE.match(p["id"]) and p["id"] not in ids, f"{where}: id ungültig oder doppelt"
+        ids.add(p["id"])
+        assert p.get("state") in PORT_STATES, f"{where}: state muss aktiv, gesperrt oder offline sein"
+        assert type(p.get("stage")) is int and 0 <= p["stage"] <= len(STAGES), f"{where}: stage muss 0 bis {len(STAGES)} sein"
+        check_date(p.get("asOf"), where)
+        sources = p.get("sources") or []
+        for s in sources:
+            check_link(s, where)
+        assert p["stage"] == 0 or any(s.get("primary") for s in sources), f"{where}: Originalquelle (primary) fehlt"
+    for d in ports.get("takedowns", []):
+        where = f"Sperrung {d.get('target')}"
+        need(d, where, "target", "repos")
+        check_date(d.get("date"), where)
+        check_link(d, where)
+
+
 def validate(t):
     assert t["siteUrl"].startswith("https://") and t["siteUrl"].endswith("/"), "siteUrl fehlt oder endet nicht auf /"
     try:
@@ -71,11 +135,19 @@ def validate(t):
     for p in t["posts"]:
         assert ID_RE.match(p["id"]), f"ungültige id {p['id']}"
         assert p["id"] not in ids, f"doppelte id {p['id']}"
+        assert p["id"] not in RESERVED_IDS and not p["id"].startswith("port-"), f"id {p['id']} ist für die Seite reserviert"
         ids.add(p["id"])
         for tag in p["tags"]:
             assert tag in TAGS[1:], f"unbekannter Tag {tag} in {p['id']}"
         for s in p.get("sources", []):
-            assert safe_url(s["url"]), f"ungültige Quelle in {p['id']}"
+            check_link(s, f"Post {p['id']}")
+    assert "ports" in t and "press" in t, "Abschnitt ports oder press fehlt"
+    validate_ports(t["ports"])
+    for group in t["press"]:
+        need(group, "press", "title")
+        for s in group["links"]:
+            check_link(s, f"press {group['title']}")
+            need(s, f"press {group['title']}", "note")
 
 
 def pct(days):
@@ -118,6 +190,71 @@ def timeline(launch_iso, pc_state):
             f'<p class="cmp">Zum Vergleich: Red Dead Redemption 2 kam nach rund 12 Monaten auf PC, GTA V nach rund 19 Monaten. '
             f'Die Marken zeigen, wann GTA 6 bei gleichem Abstand käme.</p>'
             f'</section>')
+
+
+def stage_name(stage):
+    return STAGES[stage - 1] if stage else "Nicht belegt"
+
+
+def ladder_html(stage, labels=False):
+    steps = []
+    for i, name in enumerate(STAGES):
+        on = " data-on" if i < stage else ""
+        steps.append(f"<li{on}>" + (f"<span>{e(name)}</span>" if labels else "") + "</li>")
+    return f'<ol class="ladder" aria-hidden="true">{"".join(steps)}</ol>'
+
+
+def stage_sr(stage):
+    return f"Stufe {stage} von {len(STAGES)}: " if stage else ""
+
+
+def port_cell(ports):
+    stage = max((p["stage"] for p in ports["projects"] if p["state"] == "aktiv"), default=0)
+    return (f'<div class="cell cell-port"><div class="cell-port-text"><h2>Inoffizieller PC-Port</h2>'
+            f'<span class="state" data-s="warn">{e(ports["label"])}</span>'
+            f'<p>{e(ports["note"])} <a href="#ports">Alle Projekte</a></p></div>'
+            f'<div class="cell-port-scale"><p class="sr">{stage_sr(stage)}{e(stage_name(stage))}</p>'
+            f'{ladder_html(stage, labels=True)}</div></div>')
+
+
+def port_item(p):
+    day, _ = fmt(p["asOf"])
+    dot = "ok" if p["state"] == "aktiv" else "bad"
+    return (f'<li class="port" id="port-{e(p["id"])}"><div class="port-side"><h4>{e(p["name"])}</h4>'
+            f'<span class="state" data-s="{dot}">{PORT_STATES[p["state"]]}</span></div>'
+            f'<article><div class="port-stage">{ladder_html(p["stage"])}'
+            f'<span><span class="sr">{stage_sr(p["stage"])}</span>{e(stage_name(p["stage"]))}</span></div>'
+            f'<dl class="port-facts"><div><dt>Leistung</dt><dd>{e(p["fps"])}</dd></div>'
+            f'<div><dt>Beleg</dt><dd>{e(p["evidence"])}, {e(day)}</dd></div></dl>'
+            f'<p>{e(p["body"])}</p>{sources_html(p["sources"])}</article></li>')
+
+
+def ports_section(ports):
+    day, _ = fmt(ports["asOf"])
+    groups = [("Aktive Projekte", [p for p in ports["projects"] if p["state"] == "aktiv"]),
+              ("Gesperrt oder offline", [p for p in ports["projects"] if p["state"] != "aktiv"])]
+    lists = "".join(f'<h3 class="sub">{title}</h3><ol class="ports">{"".join(port_item(p) for p in items)}</ol>'
+                    for title, items in groups if items)
+    rows = "".join(f'<tr><td>{e(fmt(d["date"])[0])}</td><td>{e(d["target"])}</td><td>{e(d["repos"])}</td>'
+                   f'<td><a href="{e(d["url"])}" target="_blank" rel="noopener noreferrer nofollow">{e(d["label"])}'
+                   f'<span class="sr"> zu {e(d["target"])}</span></a></td></tr>' for d in ports["takedowns"])
+    return (f'<section class="section" id="ports" aria-labelledby="ports-title">'
+            f'<h2 id="ports-title">Wie weit sind die inoffiziellen PC-Ports?</h2>'
+            f'<p class="intro">{e(ports["intro"])} Stand der Übersicht: {e(day)}.</p>{lists}'
+            f'<h3 class="sub">Sperrungen durch Take-Two im Original</h3>'
+            f'<div class="scroll" tabindex="0" role="region" aria-label="Tabelle der DMCA-Meldungen"><table><thead><tr>'
+            f'<th scope="col">Datum</th><th scope="col">Projekt</th><th scope="col">Gesperrte Repos</th>'
+            f'<th scope="col">Original</th></tr></thead><tbody>{rows}</tbody></table></div></section>')
+
+
+def press_section(groups):
+    cols = "".join(f'<div><h3>{e(g["title"])}</h3><ul>' + "".join(
+        f'<li>{links_html([s])}<span>{e(s["note"])}</span></li>' for s in g["links"]) + "</ul></div>" for g in groups)
+    return (f'<section class="section" id="quellen" aria-labelledby="press-title">'
+            f'<h2 id="press-title">Originalquellen für die Presse</h2>'
+            f'<p class="intro">Die wichtigsten Primärquellen gesammelt. Zu gestohlenen Spieldateien, Crack-Gruppen und '
+            f'Downloads verlinkt diese Seite bewusst nichts, dort stehen nur Presseberichte.</p>'
+            f'<div class="press">{cols}</div></section>')
 
 
 CSS = r"""
@@ -166,6 +303,47 @@ h1{font-weight:500;font-size:clamp(36px,6.4vw,56px);line-height:1.04;letter-spac
 @media (min-width:641px){.tl-legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
 @media (max-width:640px){.wait{padding:20px}.wait-num b{font-size:44px}.tl{padding-bottom:8px}.tl-mark:not(.tl-now) span{display:none}}
 @media (prefers-reduced-motion:no-preference){.tl-fill{animation:grow .6s var(--ease) both}@keyframes grow{from{transform:scaleX(0)}}}
+.sr{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.board .cell-port{grid-column:1/-1;border-left:0;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 40px;align-items:center}
+.cell-port-text{display:flex;flex-direction:column;gap:8px}
+.lede a,.cell-port a,td a,.press a{text-decoration-thickness:1px;text-underline-offset:3px}
+.cell-port a{white-space:nowrap}
+.cell-port-scale{position:relative;min-width:0}
+.ladder{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.ladder li::before{content:"";display:block;height:8px;border-radius:2px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line)}
+.ladder li[data-on]::before{background:var(--accent);box-shadow:none}
+.ladder span{display:block;margin-top:8px;font-size:13px;line-height:16px;color:var(--muted);hyphens:auto}
+.ladder li[data-on] span{color:var(--fg)}
+@media (max-width:760px){.board .cell-port{grid-template-columns:1fr}}
+@media (max-width:420px){.ladder span{font-size:12px}}
+.intro{margin:0;max-width:68ch;color:var(--fg2)}
+.sub{margin:16px 0 0;font-weight:500;font-size:16px;line-height:24px}
+#ports,#quellen,.port{scroll-margin-top:16px}
+.ports{list-style:none;margin:0;padding:0}
+.port{display:grid;grid-template-columns:176px minmax(0,1fr);gap:20px;padding:20px 0;border-top:1px solid var(--line)}
+.port:last-child{border-bottom:1px solid var(--line)}
+.port article{min-width:0}
+.port-side{display:flex;flex-direction:column;gap:4px;min-width:0}
+.port h4{margin:0;font-weight:600;font-size:18px;line-height:26px;overflow-wrap:anywhere}
+.port .state{font-weight:400;font-size:14px;line-height:20px;color:var(--fg2)}
+.port-stage{position:relative;display:flex;align-items:center;gap:12px;font-size:14px;line-height:20px;font-weight:500}
+.port-stage .ladder{width:160px;flex:none}
+.port-facts{margin:8px 0;display:flex;flex-direction:column;gap:4px;font-size:14px;line-height:20px}
+.port-facts div{display:flex;gap:12px}
+.port-facts dt{flex:none;width:64px;color:var(--muted)}
+.port-facts dd{margin:0;min-width:0}
+.port article>p{margin:0 0 12px;max-width:66ch}
+@media (max-width:640px){.port{grid-template-columns:1fr;gap:8px}.port-side{flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:0 12px}}
+.scroll{position:relative;overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px;line-height:20px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:8px 16px 8px 0;border-top:1px solid var(--line);white-space:nowrap}
+th{border-top:0;font-weight:400;color:var(--muted);vertical-align:bottom}
+@media (max-width:480px){table{font-size:13px}th,td{padding-right:10px}th{white-space:normal}th:last-child,td:last-child{padding-right:0}}
+.press{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px 32px;border-top:1px solid var(--line);padding-top:20px}
+.press h3{margin:0 0 8px;font-weight:500;font-size:16px;line-height:24px}
+.press ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;font-size:14px;line-height:20px}
+.press li span{display:block;color:var(--muted)}
+@media (max-width:760px){.press{grid-template-columns:1fr}}
 .section{display:flex;flex-direction:column;gap:16px}
 .feed-head{display:flex;flex-direction:column;gap:12px}
 .section>h2,.feed-head h2{font-weight:500;font-size:24px;line-height:32px;letter-spacing:-.01em;margin:0;text-wrap:balance}
@@ -191,6 +369,7 @@ h1{font-weight:500;font-size:clamp(36px,6.4vw,56px);line-height:1.04;letter-spac
 .post h3{margin:0 0 8px;font-weight:600;font-size:18px;line-height:26px;letter-spacing:-.005em;text-wrap:balance}
 .post p{margin:0 0 12px;max-width:66ch}
 .src{font-size:14px;line-height:20px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 12px}
+.src+.src{margin-top:4px}
 .src a{color:var(--fg2);text-decoration-color:var(--line);text-decoration-thickness:1px;text-underline-offset:3px;transition:color .15s var(--ease),text-decoration-color .15s var(--ease)}
 .src a:hover{color:var(--fg);text-decoration-color:currentColor}
 @media (max-width:560px){.post{grid-template-columns:1fr;gap:4px}.when strong{display:inline;margin-right:8px}}
@@ -253,7 +432,8 @@ def build():
                 f'<p>{e(v["note"])}</p></div>')
 
     board = "".join([cell("PC-Version", t["status"]["pc"]), cell("PC-Termin", t["status"]["date"]),
-                     cell("Kopierschutz", t["status"]["drm"]), cell("Crack-Status", t["status"]["crack"])])
+                     cell("Kopierschutz", t["status"]["drm"]), cell("Crack-Status", t["status"]["crack"]),
+                     port_cell(t["ports"])])
 
     items = []
     for p in posts:
@@ -263,11 +443,7 @@ def build():
             meta += conf_html(p["confidence"], conf_level(p["confidence"]))
         if p["tags"]:
             meta += f'<span class="topics">{e(" · ".join(p["tags"]))}</span>'
-        src = ""
-        links = [f'<a href="{e(s["url"])}" target="_blank" rel="noopener noreferrer nofollow">{e(s["label"])}</a>'
-                 for s in p.get("sources", []) if safe_url(s["url"])]
-        if links:
-            src = '<div class="src">Quellen:' + "".join(links) + "</div>"
+        src = sources_html(p.get("sources", []))
         items.append(
             f'<li class="post" id="{e(p["id"])}" data-tags="{e(" ".join(p["tags"]))}">'
             f'<div class="when"><strong>{e(day)}</strong>{e(time)}</div>'
@@ -336,20 +512,22 @@ def build():
 <header class="top">
 <p class="kicker">Live-Blog · zuletzt aktualisiert {e(upd_day)}{(", " + e(upd_time)) if upd_time else ""}</p>
 <h1>GTA 6 PC Crack-Tracker</h1>
-<p class="lede">Gibt es GTA 6 für PC, welcher Kopierschutz steckt drin, und ist es schon geknackt? Der aktuelle Stand mit Quellen, die neueste Meldung oben. Download-Links gibt es hier keine.</p>
+<p class="lede">Gibt es GTA 6 für PC, ist es schon geknackt, und wie weit sind die inoffiziellen Ports? Der aktuelle Stand mit <a href="#quellen">Originalquellen</a>. Download-Links gibt es hier keine.</p>
 </header>
 <section class="board" aria-label="Aktueller Status von GTA 6 auf PC">{board}</section>
+{ports_section(t["ports"])}
 {wait}
 <section class="section" aria-labelledby="feed-title">
 <div class="feed-head"><h2 id="feed-title">Live-Feed: GTA 6 PC, DRM und Crack-News</h2><div class="feed-tools"><div class="chips" role="group" aria-label="Nach Thema filtern">{chips}</div><p class="conf-key" aria-label="Einstufung der Meldungen">{conf_key}</p></div></div>
 <ol class="feed">{feed}</ol>
 </section>
+{press_section(t["press"])}
 <section class="section" aria-labelledby="faq-title">
 <h2 id="faq-title">Häufige Fragen zu GTA 6 auf PC</h2>
 <div class="faq">{faq}</div>
 </section>
-<aside class="warnbox"><strong>Vorsicht vor „GTA 6 PC Download“-Seiten</strong><p>Solange Rockstar keine PC-Version veröffentlicht hat, gibt es keinen echten PC-Build und damit auch keinen Crack. Seiten, Videos oder GitHub-Projekte, die einen „geleakten“ oder „gecrackten“ PC-Download anbieten und verlangen, den Virenschutz abzuschalten, verteilen fast immer Schadsoftware.</p></aside>
-<footer class="foot"><p>Inoffizieller Fan-Tracker ohne Verbindung zu Rockstar Games oder Take-Two Interactive. Grand Theft Auto ist eine Marke von Take-Two Interactive. Hier stehen nur Nachrichten und Status, keine Downloads und keine Anleitungen.</p></footer>
+<aside class="warnbox"><strong>Vorsicht vor „GTA 6 PC Download“-Seiten</strong><p>Solange Rockstar keine PC-Version veröffentlicht hat, gibt es kein offizielles PC-Spiel und damit auch keinen Crack. Seiten, Videos oder GitHub-Projekte, die einen „geleakten“ oder „gecrackten“ PC-Download anbieten und verlangen, den Virenschutz abzuschalten, verteilen fast immer Schadsoftware.</p></aside>
+<footer class="foot"><p>Inoffizieller Fan-Tracker ohne Verbindung zu Rockstar Games oder Take-Two Interactive. Grand Theft Auto ist eine Marke von Take-Two Interactive. Hier stehen nur Nachrichten und Status, keine Downloads und keine Anleitungen. Die verlinkten Port-Projekte dienen als Quellennachweis. Sie gehören nicht zu diesem Tracker, sind nicht von Rockstar genehmigt und wurden hier nicht getestet.</p></footer>
 </main>
 <script>{JS}</script>
 </body>

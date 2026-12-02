@@ -93,7 +93,7 @@
     // Leak-Seiten würde verraten, welche Adressen echte Leak-Seiten sind.
     function unlisted() {
       return {level: 'none', title: 'Kein Eintrag',
-        text: 'Diese Adresse ist keine der hier verlinkten Quellen. Zu Seiten außerhalb der Liste gibt der Prüfer keine Bewertung ab.'};
+        text: 'Diese Adresse ist keine der hier verlinkten Quellen. Falls dort GTA 6 für PC, eine EXE oder Spieldateien angeboten werden, lade nichts herunter: Einen offiziellen Download gibt es nicht, solche Dateien sind gestohlen oder Schadsoftware.'};
     }
 
     return function check(input) {

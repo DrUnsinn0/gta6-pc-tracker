@@ -1,0 +1,185 @@
+<!doctype html>
+<!--
+  Zeichnet das Titelbild der Seite (eigene Szene, keine Bilder oder Logos von Rockstar).
+  Neu erzeugen:
+    chrome --headless=new --enable-unsafe-swiftshader --virtual-time-budget=60000 --dump-dom "file:///.../tools/scene.html" > out.txt
+  In out.txt steht das fertige Bild als WebP-Daten-URL, siehe <pre id="out">.
+-->
+<html lang="de"><meta charset="utf-8"><title>Szene</title>
+<style>body{margin:0;background:#000}canvas{display:block;width:100vw}pre{display:none}</style>
+<canvas id="gl"></canvas><pre id="out"></pre>
+<script>
+const W = 2400, H = 1350, HORIZON = 0.715, SUN = [0.492, 0.668];
+
+// Wiederholbarer Zufall, damit das Bild jedes Mal gleich aussieht
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function layer() { const c = document.createElement('canvas'); c.width = W; c.height = H; return [c, c.getContext('2d')]; }
+
+// ---------- Skyline ----------
+function skyline() {
+  const [c, g] = layer(), base = H * HORIZON + 2;
+  function tower(r, x, w, h, body, lit, win) {
+    const y = base - h, grad = g.createLinearGradient(0, y, 0, base);
+    grad.addColorStop(0, body[0]); grad.addColorStop(1, body[1]);
+    g.fillStyle = grad;
+    g.fillRect(x, y, w, h);
+    const top = r();
+    if (top < .34) { // Art-Deco-Stufen
+      const s = w * .16, st = h * .035 + 5;
+      g.fillRect(x + s, y - st, w - 2 * s, st + 1); g.fillRect(x + 2 * s, y - 2 * st, w - 4 * s, st + 1);
+      g.fillRect(x + w / 2 - 1.5, y - 2 * st - h * .12, 3, h * .12 + 1);
+    } else if (top < .5) { g.beginPath(); g.moveTo(x, y + 1); g.lineTo(x + w, y + 1); g.lineTo(x + w, y - w * .42); g.closePath(); g.fill(); }
+    else if (top < .68) { g.fillRect(x + w * .2, y - 9, w * .34, 10); g.fillRect(x + w * .68, y - 26, 2, 27); }
+    // Kante zur Sonne hin
+    const toSun = x + w / 2 < W * SUN[0];
+    g.fillStyle = lit; g.fillRect(toSun ? x + w - 2 : x, y, 2, h * .8);
+    if (!win) return;
+    const cw = win.cw, ch = win.ch;
+    for (let yy = y + 9; yy < base - 12; yy += ch) {
+      const row = r();
+      for (let xx = x + 6; xx < x + w - cw; xx += cw + 3) {
+        if (r() < win.p * (row < .18 ? 2.4 : 1)) { g.globalAlpha = .45 + r() * .55; g.fillStyle = win.colors[r() * win.colors.length | 0]; g.fillRect(xx, yy, cw - 1, ch * .46); }
+      }
+    }
+    g.globalAlpha = 1;
+  }
+  // Ferne Häuser im Dunst
+  let r = rng(11);
+  for (let x = W * .30; x < W * 1.0;) {
+    const w = 26 + r() * 46, k = Math.exp(-Math.pow((x / W - .70) / .20, 2)), h = 26 + r() * 46 + k * (70 + r() * 110);
+    tower(r, x, w, h, ['#9c3f78', '#c9607f'], 'rgba(255,190,140,.35)', null); x += w * (.72 + r() * .5);
+  }
+  // Nahe Häuser
+  r = rng(37);
+  const warm = ['#ffd9a0', '#ffc27a', '#ffe9c9', '#ff9ec4', '#9fe6e0'];
+  for (let x = W * .44; x < W * 1.02;) {
+    const u = x / W, k = Math.exp(-Math.pow((u - .785) / .085, 2)), k2 = Math.exp(-Math.pow((u - .56) / .05, 2)) * .55;
+    const w = 30 + r() * 48, h = 34 + r() * 52 + (k + k2) * (110 + r() * 190);
+    tower(r, x, w, h, ['#43204f', '#6b2d62'], 'rgba(255,170,130,.75)', {cw: 3, ch: 7, p: .20, colors: warm}); x += w * (.86 + r() * .55) + (u > .455 && u < .50 ? 60 : 0);
+  }
+  // Flache Uferlinie mit Palmen und Laternen
+  r = rng(5);
+  g.fillStyle = '#33183f';
+  g.beginPath(); g.moveTo(W * .20, base);
+  for (let x = W * .20; x <= W; x += 7) g.lineTo(x, base - 5 - Math.min(1, (x / W - .20) * 6) * (6 + r() * 10));
+  g.lineTo(W, base); g.closePath(); g.fill();
+  for (let x = W * .33; x < W; x += 16 + r() * 52) {
+    const h = 20 + r() * 20, yb = base - 6; g.strokeStyle = '#2b1437'; g.lineWidth = 1.8; g.beginPath(); g.moveTo(x, yb); g.lineTo(x + 2, yb - h); g.stroke();
+    for (let i = 0; i < 9; i++) { const a = Math.PI * (1 + i / 8), l = 10 + r() * 4; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x + 2, yb - h); g.quadraticCurveTo(x + 2 + Math.cos(a) * l * .7, yb - h + Math.sin(a) * l * .9, x + 2 + Math.cos(a) * l, yb - h + Math.sin(a) * l * .35 + 4); g.stroke(); }
+  }
+  for (let x = W * .36; x < W; x += 24 + r() * 40) { g.fillStyle = r() < .2 ? '#ff8fbe' : '#ffdca6'; g.beginPath(); g.arc(x, base - 5 - r() * 4, 1.9, 0, 7); g.fill(); }
+  return c;
+}
+
+// ---------- Palmen im Vordergrund ----------
+function palms() {
+  const [c, g] = layer();
+  const bez = (p0, p1, p2, t) => [(1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0], (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1]];
+  function frond(r, o, ang, len, droop, dark, rim) {
+    const tip = [o[0] + Math.cos(ang) * len, o[1] + Math.sin(ang) * len + droop * len];
+    const mid = [o[0] + Math.cos(ang) * len * .55, o[1] + Math.sin(ang) * len * .62 - len * .13];
+    const N = Math.round(len / 4.4);
+    for (let i = 2; i <= N; i++) {
+      const t = i / N, p = bez(o, mid, tip, t), q = bez(o, mid, tip, Math.min(1, t + .02)), p_ = bez(o, mid, tip, t - .02);
+      const dir = Math.atan2(q[1] - p_[1], q[0] - p_[0]);
+      const L = len * .25 * Math.pow(Math.sin(Math.PI * Math.min(1, t * .86 + .12)), .7) * (.85 + r() * .3);
+      for (const s of [-1, 1]) {
+        const a = dir + s * (.92 - t * .5) + (r() - .5) * .12;
+        const e = [p[0] + Math.cos(a) * L, p[1] + Math.sin(a) * L + L * (.22 + r() * .14)];
+        const m = [p[0] + Math.cos(a) * L * .5, p[1] + Math.sin(a) * L * .5];
+        const nx = -Math.sin(a) * len * .0085, ny = Math.cos(a) * len * .0085;
+        g.fillStyle = dark; g.beginPath(); g.moveTo(p[0] - nx, p[1] - ny); g.quadraticCurveTo(m[0] - nx, m[1] - ny, e[0], e[1]); g.quadraticCurveTo(m[0] + nx, m[1] + ny, p[0] + nx, p[1] + ny); g.fill();
+        if (r() < .34) { g.strokeStyle = rim; g.lineWidth = len * .0028; g.beginPath(); g.moveTo(m[0], m[1]); g.lineTo(e[0], e[1]); g.stroke(); }
+      }
+    }
+    g.strokeStyle = dark; g.lineCap = 'round'; g.lineWidth = len * .014; g.beginPath(); g.moveTo(...o); g.quadraticCurveTo(...mid, ...tip); g.stroke();
+  }
+  function palm(seed, x0, y0, cx, cy, x1, y1, size, dark, rim) {
+    const r = rng(seed), L = [], R = [], n = 90;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, p = bez([x0, y0], [cx, cy], [x1, y1], t), q = bez([x0, y0], [cx, cy], [x1, y1], Math.min(1, t + .01)), b = bez([x0, y0], [cx, cy], [x1, y1], Math.max(0, t - .01));
+      const a = Math.atan2(q[1] - b[1], q[0] - b[0]) + Math.PI / 2, w = size * (.048 - .022 * t) + (i % 3 ? 0 : size * .0035) + (t < .06 ? (0.06 - t) * size * .5 : 0);
+      L.push([p[0] + Math.cos(a) * w, p[1] + Math.sin(a) * w]); R.push([p[0] - Math.cos(a) * w, p[1] - Math.sin(a) * w]);
+    }
+    g.fillStyle = dark; g.beginPath(); L.concat(R.reverse()).forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.fill();
+    g.strokeStyle = rim; g.lineWidth = size * .006; g.globalAlpha = .7; g.beginPath(); L.forEach((p, i) => { if (i % 3) g.lineTo(p[0] + size * .004, p[1]); else g.moveTo(p[0] + size * .004, p[1]); }); g.stroke(); g.globalAlpha = 1;
+    const F = 15;
+    for (let i = 0; i < F; i++) {
+      const a = -Math.PI / 2 + ((i + .5) / F - .5) * Math.PI * 1.62 + (r() - .5) * .16, up = Math.cos(a + Math.PI / 2);
+      frond(r, [x1 + (r() - .5) * size * .03, y1 + (r() - .5) * size * .03], a, size * (.84 + r() * .30), .16 + (1 - up) * .24 + r() * .12, dark, rim);
+    }
+    for (let i = 0; i < 6; i++) { g.fillStyle = dark; g.beginPath(); g.arc(x1 + (r() - .5) * size * .13, y1 + size * .05 + r() * size * .04, size * .034, 0, 7); g.fill(); }
+  }
+  palm(21, W * .905, H * 1.04, W * .952, H * .66, W * .893, H * .270, 330, '#241030', 'rgba(255,128,140,.55)');
+  palm(8, W * .985, H * 1.04, W * .965, H * .76, W * 1.004, H * .455, 270, '#1d0c28', 'rgba(255,128,140,.45)');
+  palm(64, W * .842, H * 1.04, W * .822, H * .84, W * .846, H * .628, 190, '#2a1337', 'rgba(255,140,140,.6)');
+  return c;
+}
+
+// ---------- Himmel, Wolken, Wasser ----------
+const FS = `precision highp float;
+uniform vec2 R; uniform sampler2D sky, fg; uniform float HZ; uniform vec2 SUN;
+float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*f*(f*(f*6.-15.)+10.);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
+float fbm(vec2 p){float a=.5,s=0.;mat2 m=mat2(.8,.6,-.6,.8);for(int i=0;i<8;i++){s+=a*vn(p);p=m*p*2.03+17.1;a*=.5;}return s;}
+vec3 ramp(float e){ // e: 0 am Horizont, 1 ganz oben
+  vec3 c=mix(vec3(1.,.80,.52),vec3(1.,.60,.40),smoothstep(0.,.10,e));
+  c=mix(c,vec3(.97,.41,.42),smoothstep(.08,.26,e)); c=mix(c,vec3(.80,.27,.50),smoothstep(.22,.46,e));
+  c=mix(c,vec3(.47,.18,.48),smoothstep(.42,.70,e)); c=mix(c,vec3(.20,.11,.33),smoothstep(.64,1.,e)); return c;}
+float dens(vec2 uv,float e){
+  float z=1./(e*1.25+.16); vec2 q=vec2((uv.x-.62)*z*2.0,z*1.55);
+  vec2 w=vec2(fbm(q*1.3+3.1),fbm(q*1.3+9.7))-.5;
+  float n=fbm(q*1.15+w*1.5+vec2(4.3,1.7));
+  float cover=mix(.56,.49,smoothstep(.05,.55,uv.x))+.10*smoothstep(.72,1.,e);
+  return smoothstep(cover,cover+.24,n)*smoothstep(0.,.07,e);}
+vec3 skyCol(vec2 uv){
+  float e=clamp((HZ-uv.y)/HZ,0.,1.); vec2 d=(uv-SUN)*vec2(R.x/R.y,1.); float r=length(d);
+  vec3 c=ramp(e+.10*smoothstep(.1,.9,abs(d.x))*(1.-e));
+  c+=vec3(1.,.55,.26)*.50*exp(-r*5.2)+vec3(1.,.42,.40)*.20*exp(-r*2.0);
+  float disc=smoothstep(.0685,.0665,r); c=mix(c,mix(vec3(1.,.70,.42),vec3(1.,.95,.76),smoothstep(.06,-.07,d.y)),disc);
+  float a=dens(uv,e); vec2 L=normalize(SUN-uv+vec2(0.,.0001));
+  float lit=clamp((a-dens(uv+L*vec2(.016,.030),clamp(e-.035,0.,1.)))*1.6+.36,0.,1.);
+  vec3 shade=mix(vec3(.62,.23,.43),vec3(.24,.12,.36),smoothstep(.05,.75,e));
+  vec3 glow=mix(vec3(1.,.73,.46),vec3(1.,.46,.55),smoothstep(.10,.62,e+abs(d.x)*.25));
+  vec3 cl=mix(shade,glow,smoothstep(.18,.95,lit)); cl+=vec3(1.,.5,.25)*.25*exp(-r*4.)*(1.-a*.6);
+  return mix(c,cl,a*.90*(1.-disc*.85));}
+vec3 world(vec2 uv){vec3 c=skyCol(uv);vec4 b=texture2D(sky,uv);
+  float haze=exp(-length((uv-SUN)*vec2(R.x/R.y,1.))*6.);vec3 bc=b.rgb/max(b.a,.001);bc=mix(bc,vec3(1.,.58,.42),haze*.42);return mix(c,bc,b.a);}
+void main(){
+  vec2 uv=vec2(gl_FragCoord.x,R.y-gl_FragCoord.y)/R; vec3 c;
+  if(uv.y<HZ) c=world(uv);
+  else{
+    float t=(uv.y-HZ)/(1.-HZ), z=1./(t+.035); vec2 q=vec2((uv.x-.5)*z*5.5,z*9.);
+    float n1=fbm(q*1.2)-.5, n2=fbm(q*2.7+31.)-.5;
+    vec3 acc=vec3(0.);
+    for(int i=0;i<7;i++){float k=(float(i)-3.)/3.;
+      vec2 s=vec2(uv.x+(n1*.030+n2*.016)*(.25+t)+k*.0012, HZ-(uv.y-HZ)*1.45-abs(n1)*.16*(.12+t)-n2*.05*t+k*.010*(.2+t));
+      acc+=world(vec2(clamp(s.x,.001,.999),clamp(s.y,.002,HZ-.001)));}
+    c=acc/7.;
+    c=mix(c*vec3(.80,.66,.80),vec3(.16,.08,.23),smoothstep(.0,1.,t)*.74+.06);
+    float dx=abs(uv.x-SUN.x), path=exp(-pow(dx/(.030+t*.085),2.));
+    float sp=smoothstep(.10,.30,n2+n1*.55+.10*path);
+    c+=vec3(1.,.66,.38)*path*sp*(.95-.55*t);
+    c+=vec3(1.,.45,.50)*smoothstep(.17,.34,n1+n2*.6)*.13*(1.-t);
+    c=mix(vec3(1.,.70,.48),c,smoothstep(0.,.012,t)*.55+.45);
+  }
+  vec4 f=texture2D(fg,uv); c=mix(c,f.rgb/max(f.a,.001),f.a);
+  c+= (h21(gl_FragCoord.xy)-.5)/255.*1.6;
+  gl_FragColor=vec4(c,1.);
+}`;
+const cv = document.getElementById('gl'); cv.width = W; cv.height = H;
+const gl = cv.getContext('webgl', {preserveDrawingBuffer: true, antialias: false});
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) document.getElementById('out').textContent = 'FEHLER ' + gl.getShaderInfoLog(s); return s; }
+const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}')); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(pr); gl.useProgram(pr);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+[['sky', skyline()], ['fg', palms()]].forEach(([name, c], i) => {
+  gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  for (const [k, v] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  gl.uniform1i(gl.getUniformLocation(pr, name), i);
+});
+gl.uniform2f(gl.getUniformLocation(pr, 'R'), W, H); gl.uniform1f(gl.getUniformLocation(pr, 'HZ'), HORIZON); gl.uniform2f(gl.getUniformLocation(pr, 'SUN'), ...SUN);
+gl.viewport(0, 0, W, H); gl.drawArrays(gl.TRIANGLES, 0, 3);
+const out = document.getElementById('out'); if (!out.textContent) out.textContent = cv.toDataURL('image/webp', .84);
+</script></html>
